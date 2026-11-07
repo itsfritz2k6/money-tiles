@@ -270,6 +270,8 @@ details.more summary{color:var(--rg);font-weight:800;padding:6px 0;cursor:pointe
 .mw b{font-size:13.5px;font-weight:800} .mw small{font-size:9.5px;color:var(--mut);font-weight:700}
 .mw small.ptos{color:var(--rg)}
 .mc .hl.pto{font-size:8px;white-space:nowrap}
+.mc .hl.oc{font-size:7.5px;white-space:nowrap;color:#7A6BB0}
+.mw small.ocs{color:#7A6BB0}
 .wsf{margin-top:6px;font-size:13.5px;line-height:1.45}
 .wsf .pb{height:8px;margin-bottom:6px}
 .wsf .mut{font-size:12.5px}
@@ -426,7 +428,7 @@ function applySeed() {
     if (!cur) S.tiles.push(JSON.parse(JSON.stringify(t)));
     else if (t.kind === 'pay' && t.pay && cur.kind === 'pay' && (d.payReplace || !(cur.pay && cur.pay.v === 2 && cur.pay.rate))) {
       const old = cur.pay || {};
-      cur.pay = Object.assign(JSON.parse(JSON.stringify(t.pay)), {days: old.days || {}, dayPto: old.dayPto || {}, extra: old.extra || {}});
+      cur.pay = Object.assign(JSON.parse(JSON.stringify(t.pay)), {days: old.days || {}, dayPto: old.dayPto || {}, dayOnCall: old.dayOnCall || {}, extra: old.extra || {}});
       if (Array.isArray(old.stubs)) for (const s of old.stubs) if (!cur.pay.stubs.some(x => x.check === s.check)) cur.pay.stubs.push(s);
     }
   }
@@ -1250,7 +1252,11 @@ const SCHED0 = [0, 8, 8, 8, 8, 8, 0];
 const schedOf = p => Array.isArray(p.sched) && p.sched.length === 7 ? p.sched : SCHED0;
 const dayHours = (p, d) => p.days && p.days[d] != null ? num(p.days[d]) : num(schedOf(p)[pd(d).getDay()]);
 const ptoOn = (p, d) => num((p.dayPto || {})[d]);
-const changedDay = (p, d) => !!(p.days && p.days[d] != null && num(p.days[d]) !== num(schedOf(p)[pd(d).getDay()])) || !!ptoOn(p, d);
+// On call: hours she's on call (reachable, not working). Paid at a small flat rate, never counted toward overtime.
+// It's the paid type 'oncall', added the first time someone enters on-call hours.
+const ocOn = (p, d) => num((p.dayOnCall || {})[d]);
+const ocType = p => (p.paid || []).find(t => t.id === 'oncall');
+const changedDay = (p, d) => !!(p.days && p.days[d] != null && num(p.days[d]) !== num(schedOf(p)[pd(d).getDay()])) || !!ptoOn(p, d) || !!ocOn(p, d);
 function periodAt(p, d) {
   const days = num(p.every) || 14, k = Math.floor(dBetween(p.start, d) / days), start = addDays(p.start, k * days), end = addDays(start, days - 1);
   return {start, end, payday: addDays(end, num(p.lag))};
@@ -1265,6 +1271,7 @@ function planFor(p, per) {
     out.w[wi] += hh;
     if (wk && (dow === 0 || dow === 6)) out.prem.wknd[wi] += hh;
     const pto = num((p.dayPto || {})[d]); if (pto) out.paid.pto = (out.paid.pto || 0) + pto;
+    const oc = ocOn(p, d); if (oc) out.paid.oncall = (out.paid.oncall || 0) + oc;
   }
   const hol = holidaysIn(p, per).reduce((t, x) => t + num(x.h || 8), 0); if (hol) out.paid.hol = hol;
   const ex = (p.extra || {})[per.start] || {};
@@ -1302,30 +1309,30 @@ function openPay(id) {
     const hols = Object.fromEntries((p.holidays || []).map(x => [x.date, x]));
     let rows = '';
     for (let ws = gStart; ws <= gEnd; ws = addDays(ws, 7)) {
-      let wk = 0, wkPto = 0, cells = '';
+      let wk = 0, wkPto = 0, wkOc = 0, cells = '';
       for (let i = 0; i < 7; i++) {
-        const d = addDays(ws, i), hh = dayHours(p, d), x = pd(d), out = d.slice(0, 7) !== calM, pay = pays[d], pto = ptoOn(p, d);
-        wk += hh; wkPto += pto;
+        const d = addDays(ws, i), hh = dayHours(p, d), x = pd(d), out = d.slice(0, 7) !== calM, pay = pays[d], pto = ptoOn(p, d), oc = ocOn(p, d);
+        wk += hh; wkPto += pto; wkOc += oc;
         const par = Math.floor(dBetween(p.start, d) / days) % 2 ? 'p1' : 'p0';
         cells += `<button class="mc ${par} ${out ? 'out' : ''} ${d === t0 ? 'today' : ''} ${d < t0 ? 'past' : ''} ${changedDay(p, d) ? 'chg' : ''} ${pay ? 'pay' : ''}" data-day="${d}">
-          <span class="mn">${x.getDate()}</span><b>${hh ? r2(hh) : pto ? '–' : '·'}</b>${pay ? '<i class="pin">$</i>' : ''}${pto ? `<i class="hl pto">+${r2(pto)} PTO</i>` : hols[d] ? '<i class="hl">HOL</i>' : ''}</button>`;
+          <span class="mn">${x.getDate()}</span><b>${hh ? r2(hh) : pto || oc ? '–' : '·'}</b>${pay ? '<i class="pin">$</i>' : ''}${pto ? `<i class="hl pto">+${r2(pto)} PTO</i>` : hols[d] ? '<i class="hl">HOL</i>' : ''}${oc ? `<i class="hl oc">${r2(oc)} on call</i>` : ''}</button>`;
       }
       const ot = Math.max(0, wk - cap);
       // worked hours only count toward overtime; PTO is listed under them
-      rows += cells + `<div class="mw ${ot ? 'ot' : ''}"><b>${r2(wk)}</b>${ot ? `<small>+${r2(ot)} OT</small>` : wk >= cap ? `<small>at ${cap}</small>` : wk ? `<small>${r2(cap - wk)} to OT</small>` : '<small>hrs</small>'}${wkPto ? `<small class="ptos">+${r2(wkPto)} PTO</small>` : ''}</div>`;
+      rows += cells + `<div class="mw ${ot ? 'ot' : ''}"><b>${r2(wk)}</b>${ot ? `<small>+${r2(ot)} OT</small>` : wk >= cap ? `<small>at ${cap}</small>` : wk ? `<small>${r2(cap - wk)} to OT</small>` : '<small>hrs</small>'}${wkPto ? `<small class="ptos">+${r2(wkPto)} PTO</small>` : ''}${wkOc ? `<small class="ocs">${r2(wkOc)} on call</small>` : ''}</div>`;
     }
     const monthPays = paydaysIn(p, calM);
     el.querySelector('.sb').innerHTML = `
       <div class="big"><small>Next payday · ${dayH(next.payday)}</small><b class="green">+${fmt(nc.net)}</b>
         <small>for ${shortD(next.start)} – ${shortD(next.end)} · ${hrs(nc.worked)}${nc.ot ? ` · ${hrs(nc.ot)} overtime` : ''}${planFor(p, next).third ? ' · no insurance this one' : ''}</small>
         <button class="btn soft" data-check="${next.start}" style="margin-top:10px">See every line of this check</button></div>
-      <div class="list quick"><div><b>Today · ${dayH(t0)}</b><span>${hrs(dayHours(p, t0))}${ptoOn(p, t0) ? ` + ${r2(ptoOn(p, t0))} PTO` : ''}</span></div>
+      <div class="list quick"><div><b>Today · ${dayH(t0)}</b><span>${hrs(dayHours(p, t0))}${ptoOn(p, t0) ? ` + ${r2(ptoOn(p, t0))} PTO` : ''}${ocOn(p, t0) ? ` + ${r2(ocOn(p, t0))} on call` : ''}</span></div>
         ${weekSoFarHTML(p, t0, cap)}
-        <div class="chips" style="margin-top:8px"><button data-add="-1">${MINUS}1 hr</button><button data-add="1">+1 hr</button><button data-add="2">+2 hrs</button><button data-add="4">+4 hrs</button><button data-day="${t0}">Type it</button><button data-pto="${t0}">Use PTO</button></div></div>
+        <div class="chips" style="margin-top:8px"><button data-add="-1">${MINUS}1 hr</button><button data-add="1">+1 hr</button><button data-add="2">+2 hrs</button><button data-add="4">+4 hrs</button><button data-day="${t0}">Type it</button><button data-pto="${t0}">Use PTO</button><button data-oc="${t0}">On call</button></div></div>
       <div class="list mcal">
         <div class="mhead"><button class="ib" data-cm="-1">${ic('left')}</button><b>${MON[mo - 1]} ${y}</b><button class="ib" data-cm="1">${ic('right')}</button></div>
         <div class="mgrid">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(d => `<span class="mdw">${d}</span>`).join('')}<span class="mdw">Week</span>${rows}</div>
-        <div class="hint" style="margin:8px 2px 0"><span class="pin" style="position:static;display:inline-flex">$</span> payday. The two shades are your two-week pay periods. Tap any day to plan or fix its hours; a green dot means you changed it.</div>
+        <div class="hint" style="margin:8px 2px 0"><span class="pin" style="position:static;display:inline-flex">$</span> payday. The two shades are your two-week pay periods. Tap any day to plan or fix its hours; a green dot means you changed it. To add on-call hours, tap the day, then On call.</div>
       </div>
       <div class="dayh"><span>Paydays in ${MON[mo - 1]}</span><span class="mut" style="font-weight:700">${monthPays.length ? '+' + fmt(monthPays.reduce((s, x) => s + payFor(p, planFor(p, x)).net, 0)) : ''}</span></div>
       <div class="list">${monthPays.map(x => { const pl = planFor(p, x), cc = payFor(p, pl);
@@ -1338,6 +1345,7 @@ function openPay(id) {
     el.querySelectorAll('[data-cm]').forEach(b => b.onclick = () => { calM = mShift(calM, +b.dataset.cm); draw(); });
     el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => dayEditor(id, b.dataset.day));
     el.querySelectorAll('[data-pto]').forEach(b => b.onclick = () => dayEditor(id, b.dataset.pto, 'pto'));
+    el.querySelectorAll('[data-oc]').forEach(b => b.onclick = () => dayEditor(id, b.dataset.oc, 'oc'));
     el.querySelectorAll('[data-check]').forEach(b => b.onclick = () => checkSheet(id, b.dataset.check));
     el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
       const v = Math.max(0, dayHours(p, t0) + +b.dataset.add); p.days = p.days || {}; p.days[t0] = v;
@@ -1355,12 +1363,12 @@ function openPay(id) {
 // This Sun–Sat week up to today: hours worked so far, and how far from (or into) overtime.
 function weekSoFarHTML(p, t0, cap) {
   const ws = addDays(t0, -pd(t0).getDay());
-  let so = 0, plan = 0, pto = 0;
-  for (let i = 0; i < 7; i++) { const d = addDays(ws, i), h = dayHours(p, d); plan += h; pto += ptoOn(p, d); if (d <= t0) so += h; }
+  let so = 0, plan = 0, pto = 0, oc = 0;
+  for (let i = 0; i < 7; i++) { const d = addDays(ws, i), h = dayHours(p, d); plan += h; pto += ptoOn(p, d); oc += ocOn(p, d); if (d <= t0) so += h; }
   const left = r2(cap - so), planOT = r2(Math.max(0, plan - cap));
   return `<div class="wsf"><div class="pb"><i style="width:${Math.min(100, so / cap * 100)}%"></i></div>
     <div>${so < cap ? `This week so far: <b>${hrs(so)}</b> worked · <b>${hrs(left)}</b> until overtime` : `This week so far: <b>${hrs(so)}</b> worked · <b class="green">${hrs(so - cap)} overtime</b>`}</div>
-    <div class="mut">${planOT ? `Planned for the week: ${hrs(plan)}, so ${hrs(planOT)} overtime.` : `Planned for the week: ${hrs(plan)}.`}${pto ? ` Plus ${hrs(pto)} PTO, which doesn't count toward the ${cap}.` : ''}</div></div>`;
+    <div class="mut">${planOT ? `Planned for the week: ${hrs(plan)}, so ${hrs(planOT)} overtime.` : `Planned for the week: ${hrs(plan)}.`}${pto ? ` Plus ${hrs(pto)} PTO, which doesn't count toward the ${cap}.` : ''}${oc ? ` ${hrs(oc)} on call (${fmt(r2(oc * num((ocType(p) || {}).rate)))}), not counted toward the ${cap}.` : ''}</div></div>`;
 }
 function checkSheet(id, start) {
   const p = tileOf(id).pay, per = periodAt(p, start), pl = planFor(p, per), c = payFor(p, pl), cap = num(p.otAfter) || 40;
@@ -1390,24 +1398,36 @@ function dayEditor(id, d, focus) {
     <div class="stepper sm2"><button data-s="-1" data-t="dP">${MINUS}</button><input id="dP" inputmode="decimal" value="${r2(ptoOn(p, d))}"><span>hrs</span><button data-s="1" data-t="dP">+</button></div>
     <div class="hint" style="text-align:center">PTO is paid at your normal rate, but it doesn't count toward the ${num(p.otAfter) || 40} hours, so it never turns into overtime.</div>
     <button class="btn soft" id="dPtoDay" style="margin-top:10px">Day off with PTO (${hrs(usual || 8)})</button>
+    ${(() => { const oc = ocType(p), rate = oc ? num(oc.rate) : 0, h = ocOn(p, d);
+      return `<details class="more" id="dOcW" ${rate || h || focus === 'oc' ? 'open' : ''} style="margin-top:14px"><summary>On call${h ? ` · ${hrs(h)}` : ''}</summary>
+      <div class="stepper sm2" style="margin-top:8px"><button data-s="-1" data-t="dO">${MINUS}</button><input id="dO" inputmode="decimal" value="${r2(h)}"><span>hrs</span><button data-s="1" data-t="dO">+</button></div>
+      <div class="chips" style="justify-content:center;margin-top:8px">${[0, 8, 12, 16, 24].map(n => `<button data-o="${n}">${n ? n + ' hrs' : 'None'}</button>`).join('')}</div>
+      <div class="fld" style="margin:12px 0 0"><label>On-call pay per hour</label><div class="amtbox" style="margin:0;padding:8px"><span class="sg rg" style="font-size:24px">${esc(S.currency)}</span><input id="dOr" class="rg" inputmode="decimal" placeholder="0.00" value="${rate ? r2(rate).toFixed(2) : ''}" style="font-size:26px"></div></div>
+      <div class="hint" style="text-align:center">Hours you're on call but not working. They're paid at the on-call rate and never count toward the ${num(p.otAfter) || 40} hours. If you get called in, put the time you worked in Hours worked above.</div></details>`; })()}
     ${holx ? `<div class="summary">${esc(holx.name)}: you also get ${hrs(num(holx.h) || 8)} of holiday pay, on top of the hours you work (double pay).</div>` : ''}
     <button class="btn" id="dSave">${ic('check')}Save</button>
-    ${changedDay(p, d) ? `<button class="btn soft" id="dReset">Back to usual (${usual ? hrs(usual) : 'day off'}, no PTO)</button>` : ''}
+    ${changedDay(p, d) ? `<button class="btn soft" id="dReset">Back to usual (${usual ? hrs(usual) : 'day off'}, no PTO or on call)</button>` : ''}
   </div>`);
   const q = s => el.querySelector(s);
   el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { const i = q('#' + b.dataset.t); i.value = r2(Math.max(0, num(i.value) + +b.dataset.s)); });
   el.querySelectorAll('[data-n]').forEach(b => b.onclick = () => { q('#dH').value = b.dataset.n; });
+  el.querySelectorAll('[data-o]').forEach(b => b.onclick = () => { q('#dO').value = b.dataset.o; });
   q('#dPtoDay').onclick = () => { q('#dH').value = 0; q('#dP').value = r2(usual || 8); };
   if (focus === 'pto') setTimeout(() => { q('#dP').focus(); q('#dP').select(); }, 250);
+  if (focus === 'oc') setTimeout(() => { const f = num(q('#dOr').value) ? q('#dO') : q('#dOr'); f.focus(); f.select(); }, 250);
   const done = msg => { save(); syncPredictions(); closeTop(); refresh(); toast(msg); };
   q('#dSave').onclick = () => {
-    const nv = r2(num(q('#dH').value)), pto = r2(num(q('#dP').value));
-    p.days = p.days || {}; p.dayPto = p.dayPto || {};
+    const nv = r2(num(q('#dH').value)), pto = r2(num(q('#dP').value)), oc = r2(num(q('#dO').value)), ocRate = r2(num(q('#dOr').value));
+    if (oc && !ocRate) { q('#dOcW').open = true; toast('Type what on-call pays per hour'); q('#dOr').focus(); return; }
+    p.days = p.days || {}; p.dayPto = p.dayPto || {}; p.dayOnCall = p.dayOnCall || {};
     if (nv === usual) delete p.days[d]; else p.days[d] = nv;
     if (pto) p.dayPto[d] = pto; else delete p.dayPto[d];
-    done(`${shortD(d)}: ${hrs(nv)} worked${pto ? ` + ${hrs(pto)} PTO` : ''}`);
+    if (oc) p.dayOnCall[d] = oc; else delete p.dayOnCall[d];
+    // on-call pay counts in the overtime rate (FLSA regular rate), like her stubs show
+    if (ocRate) { const t = ocType(p); if (t) t.rate = ocRate; else p.paid.push({id: 'oncall', name: 'On call', rate: ocRate, rr: true}); }
+    done(`${shortD(d)}: ${hrs(nv)} worked${pto ? ` + ${hrs(pto)} PTO` : ''}${oc ? ` + ${hrs(oc)} on call` : ''}`);
   };
-  if (q('#dReset')) q('#dReset').onclick = () => { delete p.days[d]; if (p.dayPto) delete p.dayPto[d]; done('Back to your usual hours'); };
+  if (q('#dReset')) q('#dReset').onclick = () => { delete p.days[d]; if (p.dayPto) delete p.dayPto[d]; if (p.dayOnCall) delete p.dayOnCall[d]; done('Back to your usual hours'); };
 }
 function scheduleSheet(id) {
   const p = tileOf(id).pay, s = schedOf(p).slice();
@@ -1734,7 +1754,7 @@ function openReader(focusPayId) {
 }
 // Turn what was read into a pay setup (same shape as Pay settings).
 function payFromStubs(stubs, oldPay) {
-  const s0 = stubs[0], p = Object.assign(defPay(), JSON.parse(JSON.stringify(oldPay && oldPay.v === 2 ? {sched: oldPay.sched, days: oldPay.days, dayPto: oldPay.dayPto, extra: oldPay.extra, holidays: oldPay.holidays, plans: oldPay.plans} : {})));
+  const s0 = stubs[0], p = Object.assign(defPay(), JSON.parse(JSON.stringify(oldPay && oldPay.v === 2 ? {sched: oldPay.sched, days: oldPay.days, dayPto: oldPay.dayPto, dayOnCall: oldPay.dayOnCall, extra: oldPay.extra, holidays: oldPay.holidays, plans: oldPay.plans} : {})));
   p.rate = num(s0.hourly_rate);
   p.every = s0.pay_frequency === 'weekly' ? 7 : 14;
   p.start = s0.pay_period_start || p.start;
