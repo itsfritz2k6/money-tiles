@@ -13,7 +13,10 @@ rm -f "$SEED"; trap 'rm -f "$SEED"' EXIT
 # the document reader's address + app key (from the private keys file, never committed)
 printf 'window.MT_API = {url: "https://money-tiles-api.itsfritzink.workers.dev/read", key: "%s"};\n' "${MONEY_TILES_APP_KEY:-}" > app/src/main/assets/config.js
 OUT=MoneyTiles.apk
+# ./build.sh alta-add: only the add-on seeds (window.SEED_ADD, new tiles only), never the main SEED, so installing it
+# on her phone can't touch anything she already has. Use this for updates once she's set up.
 if [ "${1:-}" = alta ]; then cp "$PRIV/seed.js" "$SEED"; OUT="$PRIV/MoneyTiles-Alta.apk"; fi
+if [ "${1:-}" = alta-add ]; then grep '^window.SEED_ADD' "$PRIV/seed.js" > "$SEED"; grep -q . "$SEED"; OUT="$PRIV/MoneyTiles-Alta.apk"; fi
 ./gradlew assembleRelease --no-daemon -q
 $BT/zipalign -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
 $BT/apksigner sign --ks ~/.config/fritz/isavemoney.keystore --ks-key-alias isavemoney \
