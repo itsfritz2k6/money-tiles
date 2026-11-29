@@ -454,7 +454,8 @@ function fresh() {
 function applySeed() {
   // add-on seeds (e.g. her cycle history): new tiles only, once per id, so they never bring back anything she deleted
   for (const a of window.SEED_ADD || []) if (a && a.id && Array.isArray(a.tiles) && !(S.seeded || []).includes(a.id)) {
-    for (const t of a.tiles) if (!tileOf(t.id)) S.tiles.push(JSON.parse(JSON.stringify(t)));
+    // skipped if she already made one of that kind herself (no second Period tracker)
+    for (const t of a.tiles) if (!tileOf(t.id) && !(t.kind === 'cycle' && S.tiles.some(x => x.kind === 'cycle'))) S.tiles.push(JSON.parse(JSON.stringify(t)));
     S.seeded = (S.seeded || []).concat(a.id); save();
   }
   const d = window.SEED;
