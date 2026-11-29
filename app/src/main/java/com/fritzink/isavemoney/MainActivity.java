@@ -346,6 +346,29 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception e) { toast("No browser found"); } });
         }
 
+        /** Cycle tile: {"pillOn":bool,"headsOn":bool,"hh":21,"mm":0,"next":"YYYY-MM-DD","last":"YYYY-MM-DD"}. */
+        @JavascriptInterface
+        public void setCycleReminders(String json) {
+            try {
+                JSONObject o = new JSONObject(json);
+                getSharedPreferences(CycleReminder.PREFS, MODE_PRIVATE).edit()
+                    .putBoolean("pillOn", o.optBoolean("pillOn")).putBoolean("headsOn", o.optBoolean("headsOn"))
+                    .putInt("hh", o.optInt("hh", 21)).putInt("mm", o.optInt("mm", 0))
+                    .putString("next", o.optString("next", "")).putString("last", o.optString("last", "")).apply();
+                CycleReminder.schedule(MainActivity.this);
+                if (o.optBoolean("last_is_today")) ((android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(CycleReminder.PILL_NOTE);
+            } catch (Exception ignored) { }
+        }
+
+        /** Days she tapped "Took it" on the notification since the app last looked; cleared once read. */
+        @JavascriptInterface
+        public String pillQueue() {
+            android.content.SharedPreferences sp = getSharedPreferences(CycleReminder.PREFS, MODE_PRIVATE);
+            String q = sp.getString("queue", "");
+            sp.edit().putString("queue", "").apply();
+            return q;
+        }
+
         /** Gift links can come from any store (and affiliate links redirect through other hosts), so any https link. */
         @JavascriptInterface
         public void openLink(String url) {
