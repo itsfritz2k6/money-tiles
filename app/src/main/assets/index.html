@@ -301,6 +301,7 @@ details.more summary{color:var(--rg);font-weight:800;padding:6px 0;cursor:pointe
 .mw{display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:10px;background:#fff;border:1px solid var(--line)}
 .mw b{font-size:13.5px;font-weight:800} .mw small{font-size:9.5px;color:var(--mut);font-weight:700}
 .mw small.ptos{color:var(--rg)}
+.mc .hl.nop{color:var(--mut);opacity:.75}
 .mc .hl.pto{font-size:8px;white-space:nowrap}
 .mc .hl.oc{font-size:7.5px;white-space:nowrap;color:#7A6BB0}
 .mw small.ocs{color:#7A6BB0}
@@ -467,7 +468,7 @@ function applySeed() {
     if (!cur) S.tiles.push(JSON.parse(JSON.stringify(t)));
     else if (t.kind === 'pay' && t.pay && cur.kind === 'pay' && (d.payReplace || !(cur.pay && cur.pay.v === 2 && cur.pay.rate))) {
       const old = cur.pay || {};
-      cur.pay = Object.assign(JSON.parse(JSON.stringify(t.pay)), {days: old.days || {}, dayPto: old.dayPto || {}, dayOnCall: old.dayOnCall || {}, extra: old.extra || {}});
+      cur.pay = Object.assign(JSON.parse(JSON.stringify(t.pay)), {days: old.days || {}, dayPto: old.dayPto || {}, dayOnCall: old.dayOnCall || {}, extra: old.extra || {}}, old.hol ? {hol: old.hol} : {});
       if (Array.isArray(old.stubs)) for (const s of old.stubs) if (!cur.pay.stubs.some(x => x.check === s.check)) cur.pay.stubs.push(s);
     }
   }
@@ -1486,7 +1487,41 @@ function payPeriods(p, from, n) {
   }
   return out;
 }
-const holidaysIn = (p, per) => (p.holidays || []).filter(h => h.date >= per.start && h.date <= per.end);
+// Holidays, worked out by rule so every year is right: Arizona's legal holidays (A.R.S. 1-301, the weekday ones) plus
+// Juneteenth (federal, not a legal holiday in Arizona). Employers choose which ones they pay, so each can be switched;
+// `paid` is only the starting point: the six nearly every job pays.
+const nthDow = (y, m, dow, n) => { const f = new Date(y, m - 1, 1).getDay(); return `${y}-${pad(m)}-${pad(1 + (dow - f + 7) % 7 + 7 * (n - 1))}`; };
+const HOLS = [
+  {k: 'newyear', name: 'New Year\'s Day', at: y => `${y}-01-01`, paid: true},
+  {k: 'mlk', name: 'Martin Luther King Jr. Day', at: y => nthDow(y, 1, 1, 3)},
+  {k: 'presidents', name: 'Presidents\' Day', at: y => nthDow(y, 2, 1, 3)},
+  {k: 'memorial', name: 'Memorial Day', at: y => addDays(nthDow(y, 6, 1, 1), -7), paid: true},
+  {k: 'juneteenth', name: 'Juneteenth', at: y => `${y}-06-19`},
+  {k: 'july4', name: 'Independence Day', at: y => `${y}-07-04`, paid: true},
+  {k: 'labor', name: 'Labor Day', at: y => nthDow(y, 9, 1, 1), paid: true},
+  {k: 'columbus', name: 'Columbus Day', at: y => nthDow(y, 10, 1, 2)},
+  {k: 'veterans', name: 'Veterans Day', at: y => `${y}-11-11`},
+  {k: 'thanksgiving', name: 'Thanksgiving', at: y => nthDow(y, 11, 4, 4), paid: true},
+  {k: 'christmas', name: 'Christmas Day', at: y => `${y}-12-25`, paid: true}
+];
+// p.hol = {on: {key: true/false}, h: holiday hours paid, mult: what hours worked on a paid holiday earn}
+const holH = p => num((p.hol || {}).h) || 8;
+const holMult = p => num((p.hol || {}).mult) || 2;
+const holPaid = (p, h) => { const v = ((p.hol || {}).on || {})[h.k]; return v == null ? !!h.paid : !!v; };
+function holidaysAll(p, from, to) {
+  const out = [];
+  for (let y = +from.slice(0, 4); y <= +to.slice(0, 4); y++) for (const h of HOLS) { const date = h.at(y); if (date >= from && date <= to) out.push({date, k: h.k, name: h.name, h: holH(p), paid: holPaid(p, h)}); }
+  // days saved one by one in older versions: keep any that aren't already on the list
+  for (const x of p.holidays || []) if (x.date >= from && x.date <= to && !out.some(o => o.date === x.date)) out.push({date: x.date, name: x.name, h: num(x.h) || 8, paid: true});
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+const holidaysIn = (p, per) => holidaysAll(p, per.start, per.end).filter(h => h.paid);
+const holOn = (p, d) => holidaysAll(p, d, d)[0];
+const paidHol = (p, d) => { const h = holOn(p, d); return h && h.paid ? h : null; };
+const answered = (p, d) => !!(p.days && p.days[d] != null);   // on a holiday, hours are always stored once she says so
+// Hours worked on a paid holiday. Counted only once she has said she worked it, so a check is never promised too high.
+const holWorked = (p, d) => answered(p, d) && paidHol(p, d) ? num(p.days[d]) : 0;
+const multText = m => m === 2 ? 'double pay' : m === 1.5 ? 'time and a half' : m === 1 ? 'your regular pay' : `${m}× pay`;
 // Hours for one day: what she logged, else her usual schedule for that weekday.
 const SCHED0 = [0, 8, 8, 8, 8, 8, 0];
 const schedOf = p => Array.isArray(p.sched) && p.sched.length === 7 ? p.sched : SCHED0;
@@ -1496,12 +1531,13 @@ const ptoOn = (p, d) => num((p.dayPto || {})[d]);
 // It's the paid type 'oncall', added the first time someone enters on-call hours.
 const ocOn = (p, d) => num((p.dayOnCall || {})[d]);
 const ocType = p => (p.paid || []).find(t => t.id === 'oncall');
-const changedDay = (p, d) => !!(p.days && p.days[d] != null && num(p.days[d]) !== num(schedOf(p)[pd(d).getDay()])) || !!ptoOn(p, d) || !!ocOn(p, d);
+const changedDay = (p, d) => !!(p.days && p.days[d] != null && num(p.days[d]) !== num(schedOf(p)[pd(d).getDay()])) || !!ptoOn(p, d) || !!ocOn(p, d) || (answered(p, d) && !!paidHol(p, d));
 function periodAt(p, d) {
   const days = num(p.every) || 14, k = Math.floor(dBetween(p.start, d) / days), start = addDays(p.start, k * days), end = addDays(start, days - 1);
   return {start, end, payday: addDays(end, num(p.lag))};
 }
-// A pay period's hours, built day by day (Sun–Sat weeks). Sat/Sun hours earn the weekend premium; holidays add paid hours on top.
+// A pay period's hours, built day by day (Sun–Sat weeks). Sat/Sun hours earn the weekend premium; holidays add paid hours on top,
+// and hours she says she worked on one earn extra (double pay unless changed).
 function planFor(p, per) {
   const w = weeksIn(p), out = {w: Array(w).fill(0), prem: {}, paid: {}, bonus: 0};
   const wk = p.prem.find(x => x.id === 'wknd' && num(x.rate));
@@ -1510,10 +1546,11 @@ function planFor(p, per) {
     const d = addDays(per.start, i), wi = Math.floor(i / 7), hh = dayHours(p, d), dow = pd(d).getDay();
     out.w[wi] += hh;
     if (wk && (dow === 0 || dow === 6)) out.prem.wknd[wi] += hh;
+    const hw = holWorked(p, d); if (hw) out.holW = (out.holW || 0) + hw;
     const pto = num((p.dayPto || {})[d]); if (pto) out.paid.pto = (out.paid.pto || 0) + pto;
     const oc = ocOn(p, d); if (oc) out.paid.oncall = (out.paid.oncall || 0) + oc;
   }
-  const hol = holidaysIn(p, per).reduce((t, x) => t + num(x.h || 8), 0); if (hol) out.paid.hol = hol;
+  const hol = holidaysIn(p, per).reduce((t, x) => t + num(x.h), 0); if (hol) out.paid.hol = hol;
   const ex = (p.extra || {})[per.start] || {};
   for (const k of Object.keys(ex)) { if (k === 'bonus') out.bonus = num(ex.bonus); else if (num(ex[k])) out.paid[k] = (out.paid[k] || 0) + num(ex[k]); }
   out.payday = per.payday; out.third = isThird(p, per.payday);
@@ -1546,7 +1583,7 @@ function openPay(id) {
     const [y, mo] = calM.split('-').map(Number), first = mStart(calM), last = mEnd(calM);
     const gStart = addDays(first, -pd(first).getDay()), gEnd = addDays(last, 6 - pd(last).getDay());
     const pays = {}; for (const x of payPeriods(p, gStart, 4)) if (x.payday <= gEnd) pays[x.payday] = x;
-    const hols = Object.fromEntries((p.holidays || []).map(x => [x.date, x]));
+    const hols = Object.fromEntries(holidaysAll(p, gStart, gEnd).map(x => [x.date, x]));
     let rows = '';
     for (let ws = gStart; ws <= gEnd; ws = addDays(ws, 7)) {
       let wk = 0, wkPto = 0, wkOc = 0, cells = '';
@@ -1555,7 +1592,7 @@ function openPay(id) {
         wk += hh; wkPto += pto; wkOc += oc;
         const par = Math.floor(dBetween(p.start, d) / days) % 2 ? 'p1' : 'p0';
         cells += `<button class="mc ${par} ${out ? 'out' : ''} ${d === t0 ? 'today' : ''} ${d < t0 ? 'past' : ''} ${changedDay(p, d) ? 'chg' : ''} ${pay ? 'pay' : ''}" data-day="${d}">
-          <span class="mn">${x.getDate()}</span><b>${hh ? r2(hh) : pto || oc ? '–' : '·'}</b>${pay ? '<i class="pin">$</i>' : ''}${pto ? `<i class="hl pto">+${r2(pto)} PTO</i>` : hols[d] ? '<i class="hl">HOL</i>' : ''}${oc ? `<i class="hl oc">${r2(oc)} on call</i>` : ''}</button>`;
+          <span class="mn">${x.getDate()}</span><b>${hh ? r2(hh) : pto || oc ? '–' : '·'}</b>${pay ? '<i class="pin">$</i>' : ''}${pto ? `<i class="hl pto">+${r2(pto)} PTO</i>` : hols[d] ? `<i class="hl ${hols[d].paid ? '' : 'nop'}">${hols[d].paid ? 'HOL' : 'hol'}</i>` : ''}${oc ? `<i class="hl oc">${r2(oc)} on call</i>` : ''}</button>`;
       }
       const ot = Math.max(0, wk - cap);
       // worked hours only count toward overtime; PTO is listed under them
@@ -1569,15 +1606,17 @@ function openPay(id) {
       <div class="list quick"><div><b>Today · ${dayH(t0)}</b><span>${hrs(dayHours(p, t0))}${ptoOn(p, t0) ? ` + ${r2(ptoOn(p, t0))} PTO` : ''}${ocOn(p, t0) ? ` + ${r2(ocOn(p, t0))} on call` : ''}</span></div>
         ${weekSoFarHTML(p, t0, cap)}
         <div class="chips" style="margin-top:8px"><button data-add="-1">${MINUS}1 hr</button><button data-add="1">+1 hr</button><button data-add="2">+2 hrs</button><button data-add="4">+4 hrs</button><button data-day="${t0}">Type it</button><button data-pto="${t0}">Use PTO</button><button data-oc="${t0}">On call</button></div></div>
+      ${holAskHTML(p, t0)}
       <div class="list mcal">
         <div class="mhead"><button class="ib" data-cm="-1">${ic('left')}</button><b>${MON[mo - 1]} ${y}</b><button class="ib" data-cm="1">${ic('right')}</button></div>
         <div class="mgrid">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(d => `<span class="mdw">${d}</span>`).join('')}<span class="mdw">Week</span>${rows}</div>
-        <div class="hint" style="margin:8px 2px 0"><span class="pin" style="position:static;display:inline-flex">$</span> payday. The two shades are your two-week pay periods. Tap any day to plan or fix its hours; a green dot means you changed it. To add on-call hours, tap the day, then On call.</div>
+        <div class="hint" style="margin:8px 2px 0"><span class="pin" style="position:static;display:inline-flex">$</span> payday. The two shades are your two-week pay periods. Tap any day to plan or fix its hours; a green dot means you changed it. To add on-call hours, tap the day, then On call. <b>HOL</b> is a paid holiday; a grey hol isn't set as paid.</div>
       </div>
       <div class="dayh"><span>Paydays in ${MON[mo - 1]}</span><span class="mut" style="font-weight:700">${monthPays.length ? '+' + fmt(monthPays.reduce((s, x) => s + payFor(p, planFor(p, x)).net, 0)) : ''}</span></div>
       <div class="list">${monthPays.map(x => { const pl = planFor(p, x), cc = payFor(p, pl);
         return `<div class="row" data-check="${x.start}"><div class="bub in">$</div><div class="mid"><div class="nm">${dayH(x.payday)}</div><div class="sub"><span>for ${shortD(x.start)}–${shortD(x.end)} · ${hrs(cc.worked)}${cc.ot ? `, ${hrs(cc.ot)} OT` : ''}</span>${pl.third ? '<span class="tag">3rd check: no insurance</span>' : ''}${holidaysIn(p, x).map(z => `<span class="tag">${esc(z.name)}</span>`).join('')}</div></div><div class="amt green">+${fmt(cc.net)}</div><span class="pen">${ic('right')}</span></div>`; }).join('') || '<div class="empty" style="padding:14px">No payday this month.</div>'}</div>
       <div class="list" style="padding:12px 16px"><div class="brow" style="padding:0;border:0"><span><b>Your usual week</b><br><span class="mut" style="font-size:13px">${schedText(p)}</span></span><button class="btn soft" data-sched style="width:auto;margin:0;padding:10px 16px">Change</button></div></div>
+      <div class="list" style="padding:12px 16px"><div class="brow" style="padding:0;border:0"><span><b>Holidays</b><br><span class="mut" style="font-size:13px">${holText(p, t0)}</span></span><button class="btn soft" data-hols style="width:auto;margin:0;padding:10px 16px">Change</button></div></div>
       <div class="list" style="padding:0"><details class="more" style="margin:0"><summary style="padding:12px 16px">Your pay, explained</summary><div style="margin-top:-12px">${explainHTML(p)}</div></details></div>
       <div class="list" style="padding:0"><details class="more" style="margin:0"><summary style="padding:12px 16px">Real pay stubs (${(p.stubs || []).length})</summary>${stubsHTML(p)}<div class="form">${readerOn() ? `<button class="btn" data-read>${ic('add')}Read a new pay stub</button>` : ''}<button class="btn soft" data-stub>${ic('edit')}Type one in by hand</button></div></details></div>
       <div style="height:20px"></div>`;
@@ -1592,6 +1631,13 @@ function openPay(id) {
       save(); syncPredictions(); refresh(); toast(`Today: ${hrs(v)}. That check is now +${fmt(payFor(p, planFor(p, cur)).net)}`);
     });
     q('[data-sched]').onclick = () => scheduleSheet(id);
+    q('[data-hols]').onclick = () => holidaySheet(id);
+    el.querySelectorAll('[data-hw]').forEach(b => b.onclick = () => {
+      const d = b.dataset.hw, usual = num(schedOf(p)[pd(d).getDay()]), h = +b.dataset.on ? usual : 0;
+      if (+b.dataset.on && !usual) { dayEditor(id, d); return; }   // not a usual work day: ask how many hours
+      p.days = p.days || {}; p.days[d] = h; save(); syncPredictions(); refresh();
+      toast(`${shortD(d)}: ${h ? `${hrs(h)} worked` : 'day off'}. That check is now +${fmt(payFor(p, planFor(p, periodAt(p, d))).net)}`);
+    });
     el.querySelectorAll('[data-stubi]').forEach(b => b.onclick = () => stubForm(id, +b.dataset.stubi));
     q('[data-stub]').onclick = () => stubForm(id);
     if (q('[data-read]')) q('[data-read]').onclick = () => openReader(id);
@@ -1629,7 +1675,7 @@ function stubsHTML(p) {
     return `<div class="row" data-stubi="${p.stubs.indexOf(s)}"><div class="bub in">${ic('check')}</div><div class="mid"><div class="nm">${dayH(s.check)}</div><div class="sub"><span>Real ${fmt(s.net)} · app ${fmt(cc.net)}</span>${s.note ? `<span>${esc(s.note)}</span>` : ''}</div></div><div class="amt ${Math.abs(d) <= 5 ? 'green' : 'red'}" style="font-size:13px">${Math.abs(d) <= 1 ? 'spot on' : 'off ' + fmt(Math.abs(d))}</div></div>`; }).join('');
 }
 function dayEditor(id, d, focus) {
-  const p = tileOf(id).pay, usual = num(schedOf(p)[pd(d).getDay()]), holx = (p.holidays || []).find(x => x.date === d);
+  const p = tileOf(id).pay, usual = num(schedOf(p)[pd(d).getDay()]), holx = holOn(p, d), holp = paidHol(p, d);
   const el = pop(`<h3>${dayH(d)}</h3><div class="form" style="padding-top:0">
     <div class="xh" style="text-align:center">Hours worked</div>
     <div class="stepper"><button data-s="-0.25" data-t="dH">${MINUS}</button><input id="dH" inputmode="decimal" value="${r2(dayHours(p, d))}"><span>hrs</span><button data-s="0.25" data-t="dH">+</button></div>
@@ -1644,7 +1690,7 @@ function dayEditor(id, d, focus) {
       <div class="chips" style="justify-content:center;margin-top:8px">${[0, 8, 12, 16, 24].map(n => `<button data-o="${n}">${n ? n + ' hrs' : 'None'}</button>`).join('')}</div>
       <div class="fld" style="margin:12px 0 0"><label>On-call pay per hour</label><div class="amtbox" style="margin:0;padding:8px"><span class="sg rg" style="font-size:24px">${esc(S.currency)}</span><input id="dOr" class="rg" inputmode="decimal" placeholder="0.00" value="${rate ? r2(rate).toFixed(2) : ''}" style="font-size:26px"></div></div>
       <div class="hint" style="text-align:center">Hours you're on call but not working. They're paid at the on-call rate and never count toward the ${num(p.otAfter) || 40} hours. If you get called in, put the time you worked in Hours worked above.</div></details>`; })()}
-    ${holx ? `<div class="summary">${esc(holx.name)}: you also get ${hrs(num(holx.h) || 8)} of holiday pay, on top of the hours you work (double pay).</div>` : ''}
+    ${holp ? `<div class="summary">${esc(holp.name)}: you get ${hrs(holp.h)} of holiday pay, plus ${multText(holMult(p))} for the hours you work. If you're off that day, tap Off, then Save.</div>` : holx ? `<div class="summary">${esc(holx.name)} isn't set as a paid holiday. If your job pays it, turn it on under Holidays on the Paycheck screen.</div>` : ''}
     <button class="btn" id="dSave">${ic('check')}Save</button>
     ${changedDay(p, d) ? `<button class="btn soft" id="dReset">Back to usual (${usual ? hrs(usual) : 'day off'}, no PTO or on call)</button>` : ''}
   </div>`);
@@ -1660,7 +1706,7 @@ function dayEditor(id, d, focus) {
     const nv = r2(num(q('#dH').value)), pto = r2(num(q('#dP').value)), oc = r2(num(q('#dO').value)), ocRate = r2(num(q('#dOr').value));
     if (oc && !ocRate) { q('#dOcW').open = true; toast('Type what on-call pays per hour'); q('#dOr').focus(); return; }
     p.days = p.days || {}; p.dayPto = p.dayPto || {}; p.dayOnCall = p.dayOnCall || {};
-    if (nv === usual) delete p.days[d]; else p.days[d] = nv;
+    if (nv === usual && !holp) delete p.days[d]; else p.days[d] = nv;   // a holiday always keeps her answer
     if (pto) p.dayPto[d] = pto; else delete p.dayPto[d];
     if (oc) p.dayOnCall[d] = oc; else delete p.dayOnCall[d];
     // on-call pay counts in the overtime rate (FLSA regular rate), like her stubs show
@@ -1668,6 +1714,42 @@ function dayEditor(id, d, focus) {
     done(`${shortD(d)}: ${hrs(nv)} worked${pto ? ` + ${hrs(pto)} PTO` : ''}${oc ? ` + ${hrs(oc)} on call` : ''}`);
   };
   if (q('#dReset')) q('#dReset').onclick = () => { delete p.days[d]; if (p.dayPto) delete p.dayPto[d]; if (p.dayOnCall) delete p.dayOnCall[d]; done('Back to your usual hours'); };
+}
+// "Did you work it?" for paid holidays in the next two paychecks that she hasn't answered yet.
+function holAskHTML(p, t0) {
+  const xs = payPeriods(p, t0, 2).flatMap(per => holidaysIn(p, per)).filter(h => !answered(p, h.date));
+  return xs.map(h => { const past = h.date < t0, usual = num(schedOf(p)[pd(h.date).getDay()]);
+    return `<div class="list" style="padding:12px 16px"><b>${esc(h.name)} · ${dayH(h.date)}</b>
+      <div class="mut" style="font-size:13px;margin-top:2px">${past ? 'Did you work it?' : 'Are you working it?'} You get ${hrs(h.h)} of holiday pay either way, plus ${multText(holMult(p))} for the hours you work.</div>
+      <div class="chips" style="margin-top:8px"><button data-hw="${h.date}" data-on="1">${past ? 'I worked it' : 'Working it'}${usual ? ` (${hrs(usual)})` : ''}</button><button data-hw="${h.date}" data-on="0">Day off</button>${usual ? `<button data-day="${h.date}">Other hours</button>` : ''}</div></div>`; }).join('');
+}
+function holText(p, t0) {
+  const n = HOLS.filter(h => holPaid(p, h)).length, nx = holidaysAll(p, t0, addDays(t0, 370)).find(h => h.paid);
+  return `${n} paid${nx ? ` · next is ${esc(nx.name)}, ${dayH(nx.date)}` : ''}`;
+}
+function holidaySheet(id) {
+  const p = tileOf(id).pay, t0 = today(), y = +t0.slice(0, 4);
+  const list = HOLS.map(h => ({...h, date: h.at(y) >= t0 ? h.at(y) : h.at(y + 1), on: holPaid(p, h)})).sort((a, b) => a.date.localeCompare(b.date));
+  let mult = holMult(p);
+  const el = sheet('Holidays', `<div class="form">
+    <div class="hint" style="margin-top:10px">Check the ones your job pays. Employers choose their own, so match this to your work's holiday list. All of them stay on the calendar.</div>
+    <div class="list" style="margin:12px 0 0">${list.map(h => `<label class="setrow" style="padding:11px 14px"><span style="flex:1">${esc(h.name)}<br><span class="mut" style="font-size:13px;font-weight:600">${dayH(h.date)}, ${h.date.slice(0, 4)}${h.k === 'juneteenth' ? ' · federal, not an Arizona holiday' : ''}</span></span><input type="checkbox" data-h="${h.k}" ${h.on ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--rg)"></label>`).join('')}</div>
+    <div class="fld"><label>Holiday pay for each one</label><div class="inl" style="margin:0"><input id="hH" inputmode="decimal" value="${r2(holH(p))}"><span>hours</span></div></div>
+    <div class="fld"><label>If you work that day, those hours earn</label><div class="chips" id="hM">${[[2, 'Double pay'], [1.5, 'Time and a half'], [1, 'Regular pay']].map(([v, l]) => `<button data-m="${v}">${l}</button>`).join('')}</div></div>
+    <div class="summary" id="hS"></div>
+    <button class="btn" id="hSave">${ic('check')}Save</button></div>`, {icon: 'calc'});
+  const q = s => el.querySelector(s), rate = num(p.rate), hr = num((p.paid.find(t => t.id === 'hol') || {}).rate) || rate;
+  const sync = () => {
+    q('#hM').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.m === mult));
+    const h = num(q('#hH').value) || 8;
+    q('#hS').innerHTML = `Work 8 hours on a holiday: ${fmt(8 * rate * mult)} (${multText(mult)}) + ${fmt(h * hr)} holiday pay = <b>${fmt(8 * rate * mult + h * hr)}</b> before taxes.<br>Day off: ${fmt(h * hr)}.`;
+  };
+  q('#hM').onclick = e => { const b = e.target.closest('button'); if (b) { mult = +b.dataset.m; sync(); } };
+  q('#hH').oninput = sync; sync();
+  q('#hSave').onclick = () => {
+    const on = {}; el.querySelectorAll('[data-h]').forEach(x => { on[x.dataset.h] = x.checked; });
+    p.hol = {on, h: num(q('#hH').value) || 8, mult}; save(); syncPredictions(); closeTop(); refresh(); toast('Holidays saved');
+  };
 }
 function scheduleSheet(id) {
   const p = tileOf(id).pay, s = schedOf(p).slice();
@@ -1704,6 +1786,8 @@ function payFor(p, plan) {
   for (const pr of p.prem) if (premTot[pr.id]) lines.push({l: `${pr.name} · ${hrs(premTot[pr.id].h)} × ${fmt(num(pr.rate))}`, v: premTot[pr.id].v});
   let paidH = 0;
   for (const t of p.paid) { const h = num((plan.paid || {})[t.id]); if (!h) continue; paidH += h; const r = num(t.rate) || rate; lines.push({l: `${t.name} · ${hrs(h)} × ${fmt(r)}${t.id === 'hol' ? ' (on top of hours worked)' : ''}`, v: h * r}); }
+  // extra for hours worked on a holiday; the first 1x is already in Regular/Overtime, and it never raises the overtime rate
+  if (num(plan.holW) && holMult(p) > 1) lines.push({l: `Worked a holiday (extra for ${multText(holMult(p))}) · ${hrs(num(plan.holW))} × ${fmt(rate * (holMult(p) - 1))}`, v: num(plan.holW) * rate * (holMult(p) - 1)});
   if (num(plan.bonus)) lines.push({l: plan.bonusName || 'Bonus / other pay', v: num(plan.bonus)});
   const gross = r2(lines.reduce((t, x) => t + x.v, 0));
   const cut = []; let preT = 0, ficaCut = 0, postT = 0;
@@ -1733,7 +1817,7 @@ function explainHTML(p) {
     ${row(`Overtime (over ${cap} hrs in a week)`, fmt(rate * m) + '/hr+')}
     ${p.prem.filter(x => num(x.rate)).map(x => row(esc(x.name), '+' + fmt(num(x.rate)) + '/hr')).join('')}
     ${others.map(t => row(esc(t.name), fmt(num(t.rate)) + '/hr')).join('')}
-    ${hol ? `<div class="hint" style="margin:6px 0 2px"><b>Holidays are double pay:</b> you get ${hrs(8)} of holiday pay (${fmt(8 * (num(hol.rate) || rate))}) on top of whatever hours you work that day.</div>` : ''}
+    ${hol ? `<div class="hint" style="margin:6px 0 2px"><b>Paid holidays:</b> you get ${hrs(holH(p))} of holiday pay (${fmt(holH(p) * (num(hol.rate) || rate))}) even if you're off. If you work that day, those hours also earn ${multText(holMult(p))} (${fmt(rate * holMult(p))}/hr).</div>` : ''}
     <div class="hint" style="margin:2px 0 6px">Overtime pays a bit more than ${fmt(rate * m)} when you have weekend or other premium hours that week, because the extra half is figured on your average rate.</div>
     ${pre.length ? `<div class="xh">Taken out before taxes, every check</div>${pre.map(d => row(esc(d.name), amt(d))).join('')}` : ''}
     ${[...p.pre, ...p.post].some(d => d.no3 && numS(d.val)) ? `<div class="hint" style="margin:4px 0 6px"><b>Insurance comes out of 2 checks a month.</b> In a month with a 3rd paycheck, that one skips ${[...p.pre, ...p.post].filter(d => d.no3 && numS(d.val)).map(d => esc(d.name)).join(', ')}.</div>` : ''}
@@ -1994,7 +2078,7 @@ function openReader(focusPayId) {
 }
 // Turn what was read into a pay setup (same shape as Pay settings).
 function payFromStubs(stubs, oldPay) {
-  const s0 = stubs[0], p = Object.assign(defPay(), JSON.parse(JSON.stringify(oldPay && oldPay.v === 2 ? {sched: oldPay.sched, days: oldPay.days, dayPto: oldPay.dayPto, dayOnCall: oldPay.dayOnCall, extra: oldPay.extra, holidays: oldPay.holidays, plans: oldPay.plans} : {})));
+  const s0 = stubs[0], p = Object.assign(defPay(), JSON.parse(JSON.stringify(oldPay && oldPay.v === 2 ? {sched: oldPay.sched, days: oldPay.days, dayPto: oldPay.dayPto, dayOnCall: oldPay.dayOnCall, extra: oldPay.extra, holidays: oldPay.holidays, hol: oldPay.hol, plans: oldPay.plans} : {})));
   p.rate = num(s0.hourly_rate);
   p.every = s0.pay_frequency === 'weekly' ? 7 : 14;
   p.start = s0.pay_period_start || p.start;
