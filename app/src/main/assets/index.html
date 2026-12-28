@@ -1489,11 +1489,11 @@ function payPeriods(p, from, n) {
 }
 // Holidays, worked out by rule so every year is right: Arizona's legal holidays (A.R.S. 1-301, the weekday ones) plus
 // Juneteenth (federal, not a legal holiday in Arizona). Employers choose which ones they pay, so each can be switched;
-// `paid` is only the starting point: the six nearly every job pays.
+// `paid` is only the starting point.
 const nthDow = (y, m, dow, n) => { const f = new Date(y, m - 1, 1).getDay(); return `${y}-${pad(m)}-${pad(1 + (dow - f + 7) % 7 + 7 * (n - 1))}`; };
 const HOLS = [
   {k: 'newyear', name: 'New Year\'s Day', at: y => `${y}-01-01`, paid: true},
-  {k: 'mlk', name: 'Martin Luther King Jr. Day', at: y => nthDow(y, 1, 1, 3)},
+  {k: 'mlk', name: 'Martin Luther King Jr. Day', at: y => nthDow(y, 1, 1, 3), paid: true},
   {k: 'presidents', name: 'Presidents\' Day', at: y => nthDow(y, 2, 1, 3)},
   {k: 'memorial', name: 'Memorial Day', at: y => addDays(nthDow(y, 6, 1, 1), -7), paid: true},
   {k: 'juneteenth', name: 'Juneteenth', at: y => `${y}-06-19`},
